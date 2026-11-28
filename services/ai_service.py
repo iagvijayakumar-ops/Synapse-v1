@@ -1,13 +1,25 @@
-import json
 import os
+import json
+import logging
 from groq import Groq
 from config import GROQ_API_KEY
 from fastapi import HTTPException
 
-# Initialize Groq client
-client = Groq(api_key=GROQ_API_KEY)
-# Using a powerful stable model from Groq
+logger = logging.getLogger("synapse.ai")
+
+# Model configuration
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
+
+def get_groq_client() -> Groq:
+    """
+    Returns a configured Groq client or raises 503 if API key is unconfigured.
+    """
+    if not GROQ_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="GROQ_API_KEY is not configured on the server. Please set it in environment variables."
+        )
+    return Groq(api_key=GROQ_API_KEY)
 
 def clean_json_response(text: str) -> dict:
     """
@@ -33,13 +45,14 @@ def clean_json_response(text: str) -> dict:
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
-        print(f"JSON parsing error: {e}\nRaw text: {text}")
-        raise ValueError("AI returned invalid JSON format")
+        logger.error(f"JSON parsing error: {e}. Raw text: {text[:200]}")
+        raise ValueError("AI returned an invalid JSON response structure.")
 
 async def call_groq(prompt: str, response_format: str = "json_object") -> str:
     """
     Helper to call Groq API with specific formatting requirements.
     """
+    client = get_groq_client()
     try:
         completion = client.chat.completions.create(
             model=DEFAULT_MODEL,
@@ -51,8 +64,11 @@ async def call_groq(prompt: str, response_format: str = "json_object") -> str:
             temperature=0.1
         )
         return completion.choices[0].message.content
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Groq API Error: {str(e)}")
+        logger.error(f"Groq API Error: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"Groq API Error: {str(e)}")
 
 async def generate_skill_tree_json(topic: str) -> dict:
     """
@@ -82,7 +98,10 @@ async def generate_skill_tree_json(topic: str) -> dict:
     try:
         response_text = await call_groq(prompt)
         return clean_json_response(response_text)
+    except HTTPException:
+        raise
     except Exception as e:
+        logger.error(f"AI Service Error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"AI Service Error: {str(e)}")
 
 async def generate_micro_lesson(node_label: str, node_description: str, topic: str) -> dict:
@@ -119,7 +138,10 @@ async def generate_micro_lesson(node_label: str, node_description: str, topic: s
     try:
         response_text = await call_groq(prompt)
         return clean_json_response(response_text)
+    except HTTPException:
+        raise
     except Exception as e:
+        logger.error(f"AI Lesson Generation Error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"AI Lesson Generation Error: {str(e)}")
 
 async def evaluate_reasoning(node_label: str, question: str, correct_answer: str, user_reasoning: str) -> dict:
@@ -145,5 +167,8 @@ async def evaluate_reasoning(node_label: str, question: str, correct_answer: str
     try:
         response_text = await call_groq(prompt)
         return clean_json_response(response_text)
+    except HTTPException:
+        raise
     except Exception as e:
+        logger.error(f"AI Evaluation Error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"AI Evaluation Error: {str(e)}")
