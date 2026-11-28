@@ -7,8 +7,15 @@ from fastapi import HTTPException
 
 logger = logging.getLogger("synapse.ai")
 
-# Model configuration
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
+# Primary model and resilient fallback models on Groq
+# llama-3.1-8b-instant is universally accessible on all free tier Groq API keys with highest rate limits
+PRIMARY_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+FALLBACK_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-70b-versatile",
+    "mixtral-8x7b-32768",
+    "gemma2-9b-it"
+]
 
 def get_groq_client() -> Groq:
     """
@@ -50,25 +57,38 @@ def clean_json_response(text: str) -> dict:
 
 async def call_groq(prompt: str, response_format: str = "json_object") -> str:
     """
-    Helper to call Groq API with specific formatting requirements.
+    Calls Groq with automatic fallback if a specific model is not found or unavailable.
     """
     client = get_groq_client()
-    try:
-        completion = client.chat.completions.create(
-            model=DEFAULT_MODEL,
-            messages=[
-                {"role": "system", "content": "You are a helpful assistant that only returns data in JSON format."},
-                {"role": "user", "content": prompt}
-            ],
-            response_format={"type": response_format} if response_format == "json_object" else None,
-            temperature=0.1
-        )
-        return completion.choices[0].message.content
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Groq API Error: {str(e)}")
-        raise HTTPException(status_code=502, detail=f"Groq API Error: {str(e)}")
+    candidate_models = [PRIMARY_MODEL] + [m for m in FALLBACK_MODELS if m != PRIMARY_MODEL]
+    
+    last_error = None
+    for model_name in candidate_models:
+        try:
+            completion = client.chat.completions.create(
+                model=model_name,
+                messages=[
+                    {"role": "system", "content": "You are an expert curriculum architect and adaptive tutor that returns data strictly in valid JSON format."},
+                    {"role": "user", "content": prompt}
+                ],
+                response_format={"type": response_format} if response_format == "json_object" else None,
+                temperature=0.1
+            )
+            return completion.choices[0].message.content
+        except HTTPException:
+            raise
+        except Exception as e:
+            error_str = str(e)
+            logger.warning(f"Model {model_name} failed: {error_str}. Trying next model...")
+            last_error = e
+            # Only retry if model was not found / no access
+            if "model_not_found" in error_str or "404" in error_str:
+                continue
+            else:
+                raise HTTPException(status_code=502, detail=f"Groq API Error: {error_str}")
+                
+    logger.error(f"All candidate models failed. Last error: {last_error}")
+    raise HTTPException(status_code=502, detail=f"Groq API Error: {str(last_error)}")
 
 async def generate_skill_tree_json(topic: str) -> dict:
     """
